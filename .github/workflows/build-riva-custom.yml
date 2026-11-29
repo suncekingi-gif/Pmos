@@ -1,0 +1,92 @@
+name: Build Custom Kernel Redmi 5A (xiaomi-riva)
+
+on:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Install Cross-Compiler & Build Tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y gcc-aarch64-linux-gnu bc bison flex libssl-dev make git curl libelf-dev device-tree-compiler cpio xz-utils
+
+      - name: Clone Kernel & Nura Config
+        run: |
+          git clone --depth=1 https://nura.eco pmaports
+          KVER=$(grep -E '^_commit=' pmaports/device/testing/linux-postmarketos-qcom-msm89x7/APKBUILD | cut -d'"' -f2)
+          REPO=$(grep -E '^_repository=' pmaports/device/testing/linux-postmarketos-qcom-msm89x7/APKBUILD | cut -d'"' -f2)
+          [ -z "$REPO" ] && REPO="https://github.com"
+          echo "Cloning $REPO commit $KVER"
+          git init linux
+          cd linux
+          git remote add origin "$REPO"
+          git fetch --depth=1 origin "${KVER:-HEAD}"
+          git checkout FETCH_HEAD
+          cp ../pmaports/device/testing/linux-postmarketos-qcom-msm89x7/config-postmarketos-qcom-msm89x7.aarch64 .config
+
+      - name: Apply Redmi 5A Fixes (Panel Wake, Touchscreen, USB OTG & ZRAM)
+        working-directory: linux
+        run: |
+          # 1. Aktifkan ZRAM, zstd, dan dukungan lengkap USB Host/OTG
+          cat << 'EOF' >> .config
+          CONFIG_ZRAM=m
+          CONFIG_ZRAM_BACKEND_ZSTD=y
+          CONFIG_ZRAM_DEF_COMP_ZSTD=y
+          CONFIG_CRYPTO_ZSTD=y
+          CONFIG_USB_OTG=y
+          CONFIG_USB_CHIPIDEA_HOST=y
+          CONFIG_USB_CHIPIDEA_UDC=y
+          CONFIG_USB_CONN_GPIO=y
+          CONFIG_EXTCON_USB_GPIO=y
+          EOF
+
+          # 2. Aktifkan touchscreen@38 & mode USB OTG di Device Tree msm8917-xiaomi-riva.dts
+          DTS="arch/arm64/boot/dts/qcom/msm8917-xiaomi-riva.dts"
+          if [ -f "$DTS" ]; then
+            sed -i '/touchscreen@38/,/};/ s/status = "disabled";/status = "okay";/' "$DTS"
+            sed -i 's/dr_mode = "peripheral";/dr_mode = "otg";/g' "$DTS"
+          fi
+
+          # 3. Tambah jeda stabilisasi regulator & reset pada driver panel xiaomi-riva / ili9881c
+          for PANEL_C in drivers/gpu/drm/panel/panel-xiaomi-riva.c drivers/gpu/drm/panel/panel-ilitek-ili9881c.c; do
+            if [ -f "$PANEL_C" ]; then
+              python3 -c '
+          with open("'"$PANEL_C"'", "r") as f:
+              code = f.read()
+          if "gpiod_set_value_cansleep(ctx->reset_gpio, 0);" in code:
+              patch = """msleep(25);
+          \tgpiod_set_value_cansleep(ctx->reset_gpio, 1);
+          \tmsleep(15);
+          \tgpiod_set_value_cansleep(ctx->reset_gpio, 0);
+          \tmsleep(40);"""
+              code = code.replace("gpiod_set_value_cansleep(ctx->reset_gpio, 0);", patch, 1)
+              with open("'"$PANEL_C"'", "w") as f:
+                  f.write(code)
+              print("Patched:", "'"$PANEL_C"'")
+          '
+            fi
+          done
+
+      - name: Compile Kernel, DTB & Modules
+        working-directory: linux
+        run: |
+          export ARCH=arm64
+          export CROSS_COMPILE=aarch64-linux-gnu-
+          make olddefconfig
+          make -j$(nproc) Image.gz dtbs modules
+          mkdir -p ../output/boot ../output/modules
+          cp arch/arm64/boot/Image.gz ../output/boot/vmlinuz
+          cp arch/arm64/boot/dts/qcom/msm8917-xiaomi-riva.dtb ../output/boot/
+          make INSTALL_MOD_PATH=../output/modules modules_install
+          tar -czf ../output/modules.tar.gz -C ../output/modules lib/modules
+
+      - name: Upload Compiled Kernel Package
+        uses: actions/upload-artifact@v4
+        with:
+          name: riva-custom-kernel
+          path: |
+            output/boot/vmlinuz
+            output/boot/msm8917-xiaomi-riva.dtb
+            output/modules.tar.gz
