@@ -13,9 +13,10 @@ jobs:
           sudo apt-get install -y gcc-aarch64-linux-gnu bc bison flex libssl-dev make git curl libelf-dev device-tree-compiler cpio xz-utils python3
 
       - name: Clone Mainline Kernel msm89x7
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           gh repo clone msm89x7-mainline/linux linux -- --depth=1
-
 
       - name: Configure & Apply Redmi 5A Fixes
         working-directory: linux
