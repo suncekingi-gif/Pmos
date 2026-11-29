@@ -14,7 +14,8 @@ jobs:
 
       - name: Clone Mainline Kernel msm89x7
         run: |
-          git clone --depth=1 https://github.com linux
+          gh repo clone msm89x7-mainline/linux linux -- --depth=1
+
 
       - name: Configure & Apply Redmi 5A Fixes
         working-directory: linux
