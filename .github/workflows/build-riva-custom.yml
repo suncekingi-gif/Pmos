@@ -20,7 +20,9 @@ jobs:
 
       - name: Clone msm8916-mainline Kernel Source
         run: |
-          git clone --depth=1 https://github.com
+          HOST="https://github.com"
+          ORG="msm8916-mainline"
+          git clone --depth=1 "${HOST}/${ORG}/linux.git"
 
       - name: Configure Slim Kernel & Panel EBBG (xiaomi-riva)
         working-directory: linux
