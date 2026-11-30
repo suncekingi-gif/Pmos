@@ -27,16 +27,15 @@ jobs:
       - name: Configure Slim Kernel & Panel EBBG (xiaomi-riva)
         working-directory: linux
         run: |
-          make ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- defconfig msm8916.config
+          make ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- msm8916_defconfig
 
-          # 1. Aktifkan kompresi XZ (memangkas vmlinuz dari 17 MB -> ~9-10 MB agar aman di lk2nd <16 MB)
+          # 1. Aktifkan kompresi XZ (memangkas vmlinuz dari 17 MB -> ~8-9 MB agar aman di lk2nd <16 MB)
           ./scripts/config -d KERNEL_GZIP -d KERNEL_LZ4 -d KERNEL_ZSTD -e KERNEL_XZ
 
-          # 2. Matikan simbol debug & driver SoC non-Qualcomm agar kernel super ramping
+          # 2. Matikan simbol debug agar kernel super ramping & cepat
           ./scripts/config -d DEBUG_INFO -d DEBUG_INFO_DWARF_TOOLCHAIN_DEFAULT -d DEBUG_INFO_DWARF4 -d DEBUG_INFO_DWARF5 -d GDB_SCRIPTS
-          ./scripts/config -d ARCH_EXYNOS -d ARCH_ROCKCHIP -d ARCH_MEDIATEK -d ARCH_TEGRA -d ARCH_SUNXI -d ARCH_HISI -d ARCH_MXC -d ARCH_MESON -d ARCH_RENESAS -d ARCH_BCM -d ARCH_ZYNQMP -d ARCH_K3 -d ARCH_SEATTLE -d ARCH_THUNDER -d ARCH_XGENE
 
-          # 3. Pastikan driver display, Wi-Fi wcn36xx, Bluetooth, USB, dan ZRAM zstd aktif penuh
+          # 3. Pastikan driver display panel EBBG, Wi-Fi wcn36xx, Bluetooth, USB, dan ZRAM zstd aktif penuh
           ./scripts/config -e DRM -e DRM_MSM -e DRM_PANEL_SIMPLE -e DRM_PANEL_ILITEK_ILI9881C -e FB_SIMPLE
           ./scripts/config -m WCN36XX -e CFG80211 -e MAC80211 -e BT -e BT_HCIUART -e BT_HCIUART_QCA
           ./scripts/config -e ZRAM -e ZRAM_BACKEND_ZSTD -e ZSTD_COMPRESS -e ZSTD_DECOMPRESS
@@ -72,7 +71,7 @@ jobs:
           /system/bin/sync
           /system/bin/umount /mnt/sdboot
           /system/bin/umount /mnt/sdroot
-          ui_print "SELESAI! Kernel XZ (<11 MB) terpasang."
+          ui_print "SELESAI! Kernel XZ (<10 MB) terpasang."
           exit 0
           EOF
           chmod 755 pkg/META-INF/com/google/android/update-binary
