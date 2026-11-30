@@ -16,16 +16,21 @@ jobs:
       - name: Install Build Dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y gcc-aarch64-linux-gnu bc bison flex libssl-dev make libncurses-dev libelf-dev dwarves xz-utils zstd cpio gzip tar zip unzip curl
+          sudo apt-get install -y git gcc-aarch64-linux-gnu bc bison flex libssl-dev make libncurses-dev libelf-dev dwarves xz-utils zstd cpio gzip tar zip unzip curl
+
+      - name: Clone msm8916-mainline Kernel Source
+        run: |
+          git clone --depth=1 https://github.com
 
       - name: Configure Slim Kernel & Panel EBBG (xiaomi-riva)
+        working-directory: linux
         run: |
-          make ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- defconfig msm8916.config 2>/dev/null || make ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- defconfig
+          make ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- defconfig msm8916.config
 
           # 1. Aktifkan kompresi XZ (memangkas vmlinuz dari 17 MB -> ~9-10 MB agar aman di lk2nd <16 MB)
           ./scripts/config -d KERNEL_GZIP -d KERNEL_LZ4 -d KERNEL_ZSTD -e KERNEL_XZ
 
-          # 2. Matikan simbol debug & driver SoC non-Qualcomm agar kernel super ramping & cepat
+          # 2. Matikan simbol debug & driver SoC non-Qualcomm agar kernel super ramping
           ./scripts/config -d DEBUG_INFO -d DEBUG_INFO_DWARF_TOOLCHAIN_DEFAULT -d DEBUG_INFO_DWARF4 -d DEBUG_INFO_DWARF5 -d GDB_SCRIPTS
           ./scripts/config -d ARCH_EXYNOS -d ARCH_ROCKCHIP -d ARCH_MEDIATEK -d ARCH_TEGRA -d ARCH_SUNXI -d ARCH_HISI -d ARCH_MXC -d ARCH_MESON -d ARCH_RENESAS -d ARCH_BCM -d ARCH_ZYNQMP -d ARCH_K3 -d ARCH_SEATTLE -d ARCH_THUNDER -d ARCH_XGENE
 
@@ -37,27 +42,19 @@ jobs:
           make ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- olddefconfig
 
       - name: Compile Kernel, Modules & DTB
+        working-directory: linux
         run: |
           make -j$(nproc) ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- Image.gz dtbs modules
           ls -lh arch/arm64/boot/Image.gz arch/arm64/boot/dts/qcom/msm8917-xiaomi-riva.dtb
 
-      - name: Package Flashable Kernel Zip (Siap Sideload OrangeFox)
+      - name: Package Flashable Kernel Zip
         run: |
           mkdir -p pkg/boot pkg/modules pkg/META-INF/com/google/android
-          cp arch/arm64/boot/Image.gz pkg/boot/vmlinuz
-          cp arch/arm64/boot/dts/qcom/msm8917-xiaomi-riva.dtb pkg/boot/
-          make ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- INSTALL_MOD_PATH=$(pwd)/pkg/modules modules_install
+          cp linux/arch/arm64/boot/Image.gz pkg/boot/vmlinuz
+          cp linux/arch/arm64/boot/dts/qcom/msm8917-xiaomi-riva.dtb pkg/boot/
+          make -C linux ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- INSTALL_MOD_PATH=$(pwd)/pkg/modules modules_install
           tar -czf pkg/modules.tar.gz -C pkg/modules .
 
-          # Ambil update-binary ARM asli agar 100% diterima OrangeFox Sideload
-          curl -sL "https://githubusercontent.com" -o pkg/META-INF/com/google/android/update-binary
-          chmod 755 pkg/META-INF/com/google/android/update-binary
-
-          cat << 'EOF' > pkg/META-INF/com/google/android/updater-script
-          # Dummy script for AnyKernel3 shell binary
-          EOF
-
-          # Ganti dengan shell script AnyKernel3-compatible langsung di update-binary
           cat << 'EOF' > pkg/META-INF/com/google/android/update-binary
           #!/sbin/sh
           OUTFD=/proc/self/fd/$2
@@ -77,6 +74,7 @@ jobs:
           exit 0
           EOF
           chmod 755 pkg/META-INF/com/google/android/update-binary
+          echo "# Dummy" > pkg/META-INF/com/google/android/updater-script
 
           cd pkg && zip -r ../riva-custom-kernel.zip META-INF boot modules.tar.gz
           ls -lh ../riva-custom-kernel.zip
