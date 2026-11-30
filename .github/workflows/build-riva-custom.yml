@@ -24,15 +24,15 @@ jobs:
           ORG="msm8916-mainline"
           git clone --depth=1 "${HOST}/${ORG}/linux.git"
 
-      - name: Configure Slim Kernel & Panel EBBG (xiaomi-riva)
+      - name: Configure Slim GZIP Kernel & Panel EBBG (xiaomi-riva)
         working-directory: linux
         run: |
           make ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- msm8916_defconfig
 
-          # 1. Aktifkan kompresi XZ (memangkas vmlinuz dari 17 MB -> ~8-9 MB agar aman di lk2nd <16 MB)
-          ./scripts/config -d KERNEL_GZIP -d KERNEL_LZ4 -d KERNEL_ZSTD -e KERNEL_XZ
+          # 1. Aktifkan kompresi GZIP (100% kompatibel dengan lk2nd & ukuran ~10-11 MB < 16 MB)
+          ./scripts/config -d KERNEL_XZ -d KERNEL_LZ4 -d KERNEL_ZSTD -e KERNEL_GZIP
 
-          # 2. Matikan simbol debug agar kernel super ramping & cepat
+          # 2. Matikan simbol debug agar kernel ramping & cepat
           ./scripts/config -d DEBUG_INFO -d DEBUG_INFO_DWARF_TOOLCHAIN_DEFAULT -d DEBUG_INFO_DWARF4 -d DEBUG_INFO_DWARF5 -d GDB_SCRIPTS
 
           # 3. Pastikan driver display panel EBBG, Wi-Fi wcn36xx, Bluetooth, USB, dan ZRAM zstd aktif penuh
@@ -60,10 +60,10 @@ jobs:
           #!/sbin/sh
           OUTFD=/proc/self/fd/$2
           ui_print() { echo "ui_print $1" > $OUTFD; echo "ui_print" > $OUTFD; }
-          ui_print "Memasang Kernel Ramping XZ Redmi 5A..."
+          ui_print "Memasang Kernel GZIP Ramping Redmi 5A..."
           /system/bin/mkdir -p /mnt/sdboot /mnt/sdroot /tmp/kpkg
-          /system/bin/mount /dev/block/mmcblk1p1 /mnt/sdboot
-          /system/bin/mount /dev/block/mmcblk1p2 /mnt/sdroot
+          /system/bin/mount -t ext2 /dev/block/mmcblk1p1 /mnt/sdboot
+          /system/bin/mount -t ext4 /dev/block/mmcblk1p2 /mnt/sdroot
           /system/bin/unzip -o "$3" -d /tmp/kpkg
           /system/bin/cp /tmp/kpkg/boot/vmlinuz /mnt/sdboot/vmlinuz
           /system/bin/cp /mnt/sdboot/msm8917-xiaomi-riva.dtb.bak /mnt/sdboot/msm8917-xiaomi-riva.dtb
@@ -71,7 +71,7 @@ jobs:
           /system/bin/sync
           /system/bin/umount /mnt/sdboot
           /system/bin/umount /mnt/sdroot
-          ui_print "SELESAI! Kernel XZ (<10 MB) terpasang."
+          ui_print "SELESAI! Kernel GZIP (<12 MB) terpasang."
           exit 0
           EOF
           chmod 755 pkg/META-INF/com/google/android/update-binary
