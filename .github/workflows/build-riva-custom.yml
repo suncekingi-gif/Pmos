@@ -10,7 +10,7 @@ jobs:
       - name: Install Cross-Compiler & Build Tools
         run: |
           sudo apt-get update
-          sudo apt-get install -y gcc-aarch64-linux-gnu bc bison flex libssl-dev make git curl libelf-dev device-tree-compiler cpio xz-utils python3
+          sudo apt-get install -y gcc-aarch64-linux-gnu bc bison flex libssl-dev libelf-dev dwarves cpio kmod xz-utils zstd zip git device-tree-compiler
 
       - name: Clone Mainline Kernel msm89x7
         env:
@@ -55,6 +55,22 @@ jobs:
           CONFIG_EXTCON_USB_GPIO=y
           CONFIG_MMC_SDHCI_MSM=y
           CONFIG_EXT4_FS=y
+          CONFIG_DEBUG_INFO=n
+          CONFIG_DEBUG_INFO_NONE=y
+          CONFIG_GDB_SCRIPTS=n
+          CONFIG_KPROBES=n
+          CONFIG_FTRACE=n
+          CONFIG_TRACING=n
+          CONFIG_BPF_SYSCALL=n
+          CONFIG_DRM_NOUVEAU=n
+          CONFIG_DRM_AMDGPU=n
+          CONFIG_DRM_RADEON=n
+          CONFIG_DRM_ETNAVIV=n
+          CONFIG_DRM_LIMA=n
+          CONFIG_DRM_PANFROST=n
+          CONFIG_DRM_TEGRA=n
+          CONFIG_DRM_VC4=n
+          CONFIG_INFINIBAND=n
           EOF
 
           DTS="arch/arm64/boot/dts/qcom/msm8917-xiaomi-riva.dts"
@@ -63,43 +79,31 @@ jobs:
             sed -i 's/dr_mode = "peripheral";/dr_mode = "otg";/g' "$DTS"
           fi
 
-          for PANEL_C in drivers/gpu/drm/panel/panel-xiaomi-riva.c drivers/gpu/drm/panel/panel-ilitek-ili9881c.c; do
-            if [ -f "$PANEL_C" ]; then
-              python3 -c '
-          with open("'"$PANEL_C"'", "r") as f:
-              code = f.read()
-          if "gpiod_set_value_cansleep(ctx->reset_gpio, 0);" in code:
-              patch = """msleep(25);
-          \tgpiod_set_value_cansleep(ctx->reset_gpio, 1);
-          \tmsleep(15);
-          \tgpiod_set_value_cansleep(ctx->reset_gpio, 0);
-          \tmsleep(40);"""
-              code = code.replace("gpiod_set_value_cansleep(ctx->reset_gpio, 0);", patch, 1)
-              with open("'"$PANEL_C"'", "w") as f:
-                  f.write(code)
-              print("Patched:", "'"$PANEL_C"'")
-          '
-            fi
-          done
+          make olddefconfig
 
-      - name: Compile Kernel, DTB & Modules
+      - name: Compile Kernel, Modules & DTB
         working-directory: linux
         run: |
           export ARCH=arm64
           export CROSS_COMPILE=aarch64-linux-gnu-
-          make olddefconfig
           make -j$(nproc) Image.gz dtbs modules
-          mkdir -p ../output/boot ../output/modules
-          cp arch/arm64/boot/Image.gz ../output/boot/vmlinuz
-          cp arch/arm64/boot/dts/qcom/msm8917-xiaomi-riva.dtb ../output/boot/
-          make INSTALL_MOD_PATH=../output/modules modules_install
-          tar -czf ../output/modules.tar.gz -C ../output/modules lib/modules
 
-      - name: Upload Compiled Kernel Package
+      - name: Package Kernel Artifacts
+        working-directory: linux
+        run: |
+          export ARCH=arm64
+          export CROSS_COMPILE=aarch64-linux-gnu-
+          mkdir -p ../dist/boot ../dist/modules
+          cp arch/arm64/boot/Image.gz ../dist/boot/vmlinuz
+          cp arch/arm64/boot/dts/qcom/msm8917-xiaomi-riva.dtb ../dist/boot/
+          make INSTALL_MOD_PATH=../dist/modules modules_install
+          tar -czf ../dist/modules.tar.gz -C ../dist/modules lib
+          cd ../dist
+          ls -lh boot/vmlinuz boot/msm8917-xiaomi-riva.dtb modules.tar.gz
+          zip -r ../riva-custom-kernel.zip boot/vmlinuz boot/msm8917-xiaomi-riva.dtb modules.tar.gz
+
+      - name: Upload Redmi 5A Kernel Zip
         uses: actions/upload-artifact@v4
         with:
           name: riva-custom-kernel
-          path: |
-            output/boot/vmlinuz
-            output/boot/msm8917-xiaomi-riva.dtb
-            output/modules.tar.gz
+          path: riva-custom-kernel.zip
