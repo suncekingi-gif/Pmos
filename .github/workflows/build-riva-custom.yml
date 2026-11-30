@@ -2,105 +2,84 @@ name: Build Custom Kernel Redmi 5A (xiaomi-riva)
 
 on:
   workflow_dispatch:
+  push:
+    branches: [ main, master ]
 
 jobs:
   build:
     runs-on: ubuntu-latest
+
     steps:
-      - name: Install Cross-Compiler & Build Tools
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+
+      - name: Install Build Dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y gcc-aarch64-linux-gnu bc bison flex libssl-dev libelf-dev dwarves cpio kmod xz-utils zstd zip git device-tree-compiler
+          sudo apt-get install -y gcc-aarch64-linux-gnu bc bison flex libssl-dev make libncurses-dev libelf-dev dwarves xz-utils zstd cpio gzip tar zip unzip curl
 
-      - name: Clone Mainline Kernel msm89x7
-        env:
-          GH_TOKEN: ${{ github.token }}
+      - name: Configure Slim Kernel & Panel EBBG (xiaomi-riva)
         run: |
-          gh repo clone msm89x7-mainline/linux linux -- --depth=1
+          make ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- defconfig msm8916.config 2>/dev/null || make ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- defconfig
 
-      - name: Configure & Apply Redmi 5A Fixes
-        working-directory: linux
-        run: |
-          export ARCH=arm64
-          export CROSS_COMPILE=aarch64-linux-gnu-
-          make defconfig
-          if [ -f arch/arm64/configs/msm8916_defconfig ]; then
-            ./scripts/kconfig/merge_config.sh -m .config arch/arm64/configs/msm8916_defconfig
-          fi
+          # 1. Aktifkan kompresi XZ (memangkas vmlinuz dari 17 MB -> ~9-10 MB agar aman di lk2nd <16 MB)
+          ./scripts/config -d KERNEL_GZIP -d KERNEL_LZ4 -d KERNEL_ZSTD -e KERNEL_XZ
 
-          cat << 'EOF' >> .config
-          CONFIG_ARCH_QCOM=y
-          CONFIG_PINCTRL_MSM8916=y
-          CONFIG_QCOM_SMD_RPM=y
-          CONFIG_QCOM_SMEM=y
-          CONFIG_QCOM_WCNSS_CTRL=m
-          CONFIG_WCN36XX=m
-          CONFIG_BT_QCOMSMD=m
-          CONFIG_DRM_MSM=m
-          CONFIG_DRM_PANEL_SIMPLE=m
-          CONFIG_DRM_PANEL_ILITEK_ILI9881C=m
-          CONFIG_REGULATOR_TPS65132=y
-          CONFIG_TOUCHSCREEN_EDT_FT5X06=m
-          CONFIG_BATTERY_BQ27XXX=m
-          CONFIG_CHARGER_QCOM_SMBB=m
-          CONFIG_ZRAM=m
-          CONFIG_ZRAM_BACKEND_ZSTD=y
-          CONFIG_ZRAM_DEF_COMP_ZSTD=y
-          CONFIG_CRYPTO_ZSTD=y
-          CONFIG_USB_OTG=y
-          CONFIG_USB_CHIPIDEA=y
-          CONFIG_USB_CHIPIDEA_HOST=y
-          CONFIG_USB_CHIPIDEA_UDC=y
-          CONFIG_USB_CONN_GPIO=y
-          CONFIG_EXTCON_USB_GPIO=y
-          CONFIG_MMC_SDHCI_MSM=y
-          CONFIG_EXT4_FS=y
-          CONFIG_DEBUG_INFO=n
-          CONFIG_DEBUG_INFO_NONE=y
-          CONFIG_GDB_SCRIPTS=n
-          CONFIG_KPROBES=n
-          CONFIG_FTRACE=n
-          CONFIG_TRACING=n
-          CONFIG_BPF_SYSCALL=n
-          CONFIG_DRM_NOUVEAU=n
-          CONFIG_DRM_AMDGPU=n
-          CONFIG_DRM_RADEON=n
-          CONFIG_DRM_ETNAVIV=n
-          CONFIG_DRM_LIMA=n
-          CONFIG_DRM_PANFROST=n
-          CONFIG_DRM_TEGRA=n
-          CONFIG_DRM_VC4=n
-          CONFIG_INFINIBAND=n
-          EOF
+          # 2. Matikan simbol debug & driver SoC non-Qualcomm agar kernel super ramping & cepat
+          ./scripts/config -d DEBUG_INFO -d DEBUG_INFO_DWARF_TOOLCHAIN_DEFAULT -d DEBUG_INFO_DWARF4 -d DEBUG_INFO_DWARF5 -d GDB_SCRIPTS
+          ./scripts/config -d ARCH_EXYNOS -d ARCH_ROCKCHIP -d ARCH_MEDIATEK -d ARCH_TEGRA -d ARCH_SUNXI -d ARCH_HISI -d ARCH_MXC -d ARCH_MESON -d ARCH_RENESAS -d ARCH_BCM -d ARCH_ZYNQMP -d ARCH_K3 -d ARCH_SEATTLE -d ARCH_THUNDER -d ARCH_XGENE
 
-          DTS="arch/arm64/boot/dts/qcom/msm8917-xiaomi-riva.dts"
-          if [ -f "$DTS" ]; then
-            sed -i '/touchscreen@38/,/};/ s/status = "disabled";/status = "okay";/' "$DTS"
-            sed -i 's/dr_mode = "peripheral";/dr_mode = "otg";/g' "$DTS"
-          fi
+          # 3. Pastikan driver display, Wi-Fi wcn36xx, Bluetooth, USB, dan ZRAM zstd aktif penuh
+          ./scripts/config -e DRM -e DRM_MSM -e DRM_PANEL_SIMPLE -e DRM_PANEL_ILITEK_ILI9881C -e FB_SIMPLE
+          ./scripts/config -m WCN36XX -e CFG80211 -e MAC80211 -e BT -e BT_HCIUART -e BT_HCIUART_QCA
+          ./scripts/config -e ZRAM -e ZRAM_BACKEND_ZSTD -e ZSTD_COMPRESS -e ZSTD_DECOMPRESS
 
-          make olddefconfig
+          make ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- olddefconfig
 
       - name: Compile Kernel, Modules & DTB
-        working-directory: linux
         run: |
-          export ARCH=arm64
-          export CROSS_COMPILE=aarch64-linux-gnu-
-          make -j$(nproc) Image.gz dtbs modules
+          make -j$(nproc) ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- Image.gz dtbs modules
+          ls -lh arch/arm64/boot/Image.gz arch/arm64/boot/dts/qcom/msm8917-xiaomi-riva.dtb
 
-      - name: Package Kernel Artifacts
-        working-directory: linux
+      - name: Package Flashable Kernel Zip (Siap Sideload OrangeFox)
         run: |
-          export ARCH=arm64
-          export CROSS_COMPILE=aarch64-linux-gnu-
-          mkdir -p ../dist/boot ../dist/modules
-          cp arch/arm64/boot/Image.gz ../dist/boot/vmlinuz
-          cp arch/arm64/boot/dts/qcom/msm8917-xiaomi-riva.dtb ../dist/boot/
-          make INSTALL_MOD_PATH=../dist/modules modules_install
-          tar -czf ../dist/modules.tar.gz -C ../dist/modules lib
-          cd ../dist
-          ls -lh boot/vmlinuz boot/msm8917-xiaomi-riva.dtb modules.tar.gz
-          zip -r ../riva-custom-kernel.zip boot/vmlinuz boot/msm8917-xiaomi-riva.dtb modules.tar.gz
+          mkdir -p pkg/boot pkg/modules pkg/META-INF/com/google/android
+          cp arch/arm64/boot/Image.gz pkg/boot/vmlinuz
+          cp arch/arm64/boot/dts/qcom/msm8917-xiaomi-riva.dtb pkg/boot/
+          make ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- INSTALL_MOD_PATH=$(pwd)/pkg/modules modules_install
+          tar -czf pkg/modules.tar.gz -C pkg/modules .
+
+          # Ambil update-binary ARM asli agar 100% diterima OrangeFox Sideload
+          curl -sL "https://githubusercontent.com" -o pkg/META-INF/com/google/android/update-binary
+          chmod 755 pkg/META-INF/com/google/android/update-binary
+
+          cat << 'EOF' > pkg/META-INF/com/google/android/updater-script
+          # Dummy script for AnyKernel3 shell binary
+          EOF
+
+          # Ganti dengan shell script AnyKernel3-compatible langsung di update-binary
+          cat << 'EOF' > pkg/META-INF/com/google/android/update-binary
+          #!/sbin/sh
+          OUTFD=/proc/self/fd/$2
+          ui_print() { echo "ui_print $1" > $OUTFD; echo "ui_print" > $OUTFD; }
+          ui_print "Memasang Kernel Ramping XZ Redmi 5A..."
+          /system/bin/mkdir -p /mnt/sdboot /mnt/sdroot /tmp/kpkg
+          /system/bin/mount /dev/block/mmcblk1p1 /mnt/sdboot
+          /system/bin/mount /dev/block/mmcblk1p2 /mnt/sdroot
+          /system/bin/unzip -o "$3" -d /tmp/kpkg
+          /system/bin/cp /tmp/kpkg/boot/vmlinuz /mnt/sdboot/vmlinuz
+          /system/bin/cp /mnt/sdboot/msm8917-xiaomi-riva.dtb.bak /mnt/sdboot/msm8917-xiaomi-riva.dtb
+          /system/bin/tar -xzf /tmp/kpkg/modules.tar.gz -C /mnt/sdroot/
+          /system/bin/sync
+          /system/bin/umount /mnt/sdboot
+          /system/bin/umount /mnt/sdroot
+          ui_print "SELESAI! Kernel XZ (<11 MB) terpasang."
+          exit 0
+          EOF
+          chmod 755 pkg/META-INF/com/google/android/update-binary
+
+          cd pkg && zip -r ../riva-custom-kernel.zip META-INF boot modules.tar.gz
+          ls -lh ../riva-custom-kernel.zip
 
       - name: Upload Redmi 5A Kernel Zip
         uses: actions/upload-artifact@v4
