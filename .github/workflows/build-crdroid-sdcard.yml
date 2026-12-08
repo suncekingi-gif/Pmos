@@ -1,0 +1,243 @@
+name: Repack crDroid 11 (Kernel 4.19) for SD Card Boot
+
+on:
+  workflow_dispatch:
+    inputs:
+      rom_url:
+        description: "URL langsung ke crDroidAndroid-11.0-20250629-Mi8937_4_19-v7.53-security.zip"
+        required: true
+        type: string
+      sys_part:
+        description: "Partisi SD card untuk system (contoh: mmcblk1p2)"
+        required: true
+        default: "mmcblk1p2"
+        type: string
+      ven_part:
+        description: "Partisi SD card untuk vendor (contoh: mmcblk1p3)"
+        required: true
+        default: "mmcblk1p3"
+        type: string
+      data_part:
+        description: "Partisi SD card untuk userdata (contoh: mmcblk1p4)"
+        required: true
+        default: "mmcblk1p4"
+        type: string
+      cache_part:
+        description: "Partisi SD card untuk cache (contoh: mmcblk1p5)"
+        required: true
+        default: "mmcblk1p5"
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  repack-crdroid-sd:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Android image and unpacking tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            brotli \
+            python3 \
+            e2fsprogs \
+            android-sdk-libsparse-utils \
+            unzip \
+            curl \
+            jq \
+            cpio \
+            gzip \
+            lz4
+
+          mkdir -p tools work/rom work/out work/mnt_ven work/boot
+          # Unduh sdat2img.py untuk konversi .new.dat -> .img mentah
+          curl -fsSL "https://raw.githubusercontent.com/xpirt/sdat2img/master/sdat2img.py" -o tools/sdat2img.py
+          chmod +x tools/sdat2img.py
+
+          # Unduh magiskboot x86_64 dari rilis Magisk resmi untuk unpack/repack boot.img
+          MAGISK_TAG=$(curl -fsSLI -o /dev/null -w '%{url_effective}' https://github.com/topjohnwu/Magisk/releases/latest | awk -F'/' '{print $NF}')
+          curl -fL "https://github.com/topjohnwu/Magisk/releases/download/${MAGISK_TAG}/Magisk-${MAGISK_TAG}.apk" -o tools/magisk.apk
+          unzip -j tools/magisk.apk "lib/x86_64/libmagiskboot.so" -d tools/
+          mv tools/libmagiskboot.so tools/magiskboot
+          chmod +x tools/magiskboot
+
+      - name: Download and extract crDroid ZIP
+        run: |
+          curl -fL "${{ inputs.rom_url }}" -o work/rom.zip
+          unzip -q work/rom.zip -d work/rom
+          ls -lh work/rom
+
+      - name: Convert system and vendor to raw ext4 images
+        run: |
+          cd work/rom
+          if [ -f system.new.dat.br ]; then
+            brotli -d system.new.dat.br -o system.new.dat
+          fi
+          if [ -f vendor.new.dat.br ]; then
+            brotli -d vendor.new.dat.br -o vendor.new.dat
+          fi
+
+          python3 ../../tools/sdat2img.py system.transfer.list system.new.dat ../out/system-sd.img
+          python3 ../../tools/sdat2img.py vendor.transfer.list vendor.new.dat ../out/vendor-sd.img
+
+          e2fsck -fy ../out/system-sd.img || true
+          e2fsck -fy ../out/vendor-sd.img || true
+          ls -lh ../out/*.img
+
+      - name: Patch vendor fstab and disable faulty touchscreen driver
+        run: |
+          SYS_DEV="/dev/block/${{ inputs.sys_part }}"
+          VEN_DEV="/dev/block/${{ inputs.ven_part }}"
+          DATA_DEV="/dev/block/${{ inputs.data_part }}"
+          CACHE_DEV="/dev/block/${{ inputs.cache_part }}"
+
+          sudo mount -o loop,rw work/out/vendor-sd.img work/mnt_ven
+
+          # Patch seluruh file fstab di /vendor/etc agar mengarah ke SD card
+          sudo find work/mnt_ven/etc -maxdepth 2 -name "fstab*" | while read -r FSTAB; do
+            echo "Patching $FSTAB ..."
+            sudo python3 - "$FSTAB" "$SYS_DEV" "$VEN_DEV" "$DATA_DEV" "$CACHE_DEV" <<'PY'
+import sys, re
+
+path, sys_dev, ven_dev, data_dev, cache_dev = sys.argv[1:6]
+with open(path, "r", encoding="utf-8", errors="ignore") as f:
+    lines = f.readlines()
+
+out = []
+for line in lines:
+    stripped = line.strip()
+    if not stripped or stripped.startswith("#"):
+        out.append(line)
+        continue
+    parts = re.split(r'\s+', stripped)
+    if len(parts) >= 5:
+        mnt = parts[1]
+        if mnt in ("/", "/system", "/system_root"):
+            parts[0] = sys_dev
+        elif mnt == "/vendor":
+            parts[0] = ven_dev
+        elif mnt == "/data":
+            parts[0] = data_dev
+        elif mnt == "/cache":
+            parts[0] = cache_dev
+
+        # Bersihkan flag enkripsi & verity agar bisa boot langsung dari SD card
+        flags = parts[3].split(",")
+        flags = [fl for fl in flags if not fl.startswith(("verify", "avb", "forceencrypt", "fileencryption", "encryptable", "keydirectory", "inlinecrypt"))]
+        if not flags:
+            flags = ["defaults"]
+        parts[3] = ",".join(flags)
+
+        fsmgr = parts[4].split(",")
+        fsmgr = [fl for fl in fsmgr if not fl.startswith(("verify", "avb", "forceencrypt", "fileencryption", "encryptable", "keydirectory", "quota"))]
+        if not fsmgr:
+            fsmgr = ["wait"]
+        parts[4] = ",".join(fsmgr)
+
+        line = "\t".join(parts) + "\n"
+    out.append(line)
+
+with open(path, "w", encoding="utf-8") as f:
+    f.writelines(out)
+PY
+          done
+
+          # Tambahkan skrip init di vendor untuk mematikan driver touchscreen edt_ft5x06 (1-0038)
+          sudo mkdir -p work/mnt_ven/bin work/mnt_ven/etc/init
+          sudo tee work/mnt_ven/bin/disable_ghost_touch.sh > /dev/null <<'SH'
+#!/vendor/bin/sh
+if [ -e /sys/bus/i2c/drivers/edt_ft5x06/1-0038 ]; then
+  echo "1-0038" > /sys/bus/i2c/drivers/edt_ft5x06/unbind 2>/dev/null
+fi
+SH
+          sudo chmod 0755 work/mnt_ven/bin/disable_ghost_touch.sh
+
+          sudo tee work/mnt_ven/etc/init/disable_ghost_touch.rc > /dev/null <<'RC'
+on boot
+    exec u:r:vendor_init:s0 -- /vendor/bin/sh /vendor/bin/disable_ghost_touch.sh
+
+on property:sys.boot_completed=1
+    exec u:r:vendor_init:s0 -- /vendor/bin/sh /vendor/bin/disable_ghost_touch.sh
+RC
+          sudo chmod 0644 work/mnt_ven/etc/init/disable_ghost_touch.rc
+
+          sync
+          sudo umount work/mnt_ven
+
+      - name: Patch boot.img ramdisk for SD card first-stage mount
+        run: |
+          SYS_DEV="/dev/block/${{ inputs.sys_part }}"
+          VEN_DEV="/dev/block/${{ inputs.ven_part }}"
+          DATA_DEV="/dev/block/${{ inputs.data_part }}"
+          CACHE_DEV="/dev/block/${{ inputs.cache_part }}"
+
+          cp work/rom/boot.img work/boot/boot.img
+          cd work/boot
+          ../../tools/magiskboot unpack boot.img
+
+          if [ -f ramdisk.cpio ]; then
+            mkdir -p ramdisk_dir
+            cd ramdisk_dir
+            cpio -idmv < ../ramdisk.cpio || true
+
+            find . -name "fstab*" | while read -r FSTAB; do
+              echo "Patching ramdisk $FSTAB ..."
+              python3 - "$FSTAB" "$SYS_DEV" "$VEN_DEV" "$DATA_DEV" "$CACHE_DEV" <<'PY'
+import sys, re
+
+path, sys_dev, ven_dev, data_dev, cache_dev = sys.argv[1:6]
+with open(path, "r", encoding="utf-8", errors="ignore") as f:
+    lines = f.readlines()
+
+out = []
+for line in lines:
+    stripped = line.strip()
+    if not stripped or stripped.startswith("#"):
+        out.append(line)
+        continue
+    parts = re.split(r'\s+', stripped)
+    if len(parts) >= 5:
+        mnt = parts[1]
+        if mnt in ("/", "/system", "/system_root"):
+            parts[0] = sys_dev
+        elif mnt == "/vendor":
+            parts[0] = ven_dev
+        elif mnt == "/data":
+            parts[0] = data_dev
+        elif mnt == "/cache":
+            parts[0] = cache_dev
+
+        flags = [fl for fl in parts[3].split(",") if not fl.startswith(("verify", "avb", "forceencrypt", "fileencryption", "encryptable", "keydirectory", "inlinecrypt"))]
+        parts[3] = ",".join(flags) if flags else "defaults"
+
+        fsmgr = [fl for fl in parts[4].split(",") if not fl.startswith(("verify", "avb", "forceencrypt", "fileencryption", "encryptable", "keydirectory", "quota"))]
+        parts[4] = ",".join(fsmgr) if fsmgr else "wait"
+
+        line = "\t".join(parts) + "\n"
+    out.append(line)
+
+with open(path, "w", encoding="utf-8") as f:
+    f.writelines(out)
+PY
+            done
+
+            find . | cpio -o -H newc > ../ramdisk.cpio
+            cd ..
+          fi
+
+          ../../tools/magiskboot repack boot.img ../out/boot-sd.img
+          ls -lh ../out/boot-sd.img
+
+      - name: Package and upload SD card images to GitHub Releases
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tar -czf work/crdroid-riva-sdcard-pack.tar.gz -C work/out boot-sd.img system-sd.img vendor-sd.img
+          ls -lh work/crdroid-riva-sdcard-pack.tar.gz
+          gh release view crdroid-sdcard >/dev/null 2>&1 || \
+            gh release create crdroid-sdcard --title "crDroid 11 SD Card Pack (riva)" --notes "Patched system, vendor, and boot images for SD card boot"
+          gh release upload crdroid-sdcard work/crdroid-riva-sdcard-pack.tar.gz --clobber
